@@ -1,14 +1,36 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { useRouter } from 'next/navigation'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/Table'
 import { Button } from '@/components/ui/Button'
-import { ChevronLeft, ChevronRight, Users, Pencil, GraduationCap, UserCog, X, Home, Loader2, Download } from 'lucide-react'
-import Navbar from '@/components/ui/Navbar'
+import { Skeleton } from '@/components/ui/Skeleton'
+import {
+  ChevronLeft,
+  ChevronRight,
+  Users,
+  Pencil,
+  GraduationCap,
+  UserCog,
+  X,
+  Home,
+  Download,
+  LogOut,
+  Menu,
+} from 'lucide-react'
 import { exportCsvApi, getMetrics, getUsers } from '@/utils'
 import moment from 'moment'
 import { User, Metrics, Meta, MentorResponse, StudentResponse, CreatorResponse } from './types'
 import { downloadCSV } from './utils'
+
+const AUTH_TOKEN_KEY = 'admin_token'
+
+const numberFormatter = new Intl.NumberFormat('en-US')
+
+function formatNumber(value: number | null | undefined): string {
+  const safe = typeof value === 'number' && Number.isFinite(value) ? value : 0
+  return numberFormatter.format(safe)
+}
 
 const NAVIGATION_ITEMS = [
   { id: 'home', label: 'Home', icon: Home },
@@ -18,7 +40,6 @@ const NAVIGATION_ITEMS = [
   { id: 'mentors', label: 'Mentors', icon: UserCog },
 ]
 
-// User type pill styles
 const USER_TYPE_STYLES = {
   STUDENT: {
     bg: 'bg-green-50',
@@ -43,10 +64,12 @@ const USER_TYPE_STYLES = {
 }
 
 export default function Dashboard() {
+  const router = useRouter()
   const [currentSection, setCurrentSection] = useState('home')
   const [currentPage, setCurrentPage] = useState(1)
   const [selectedUser, setSelectedUser] = useState<User | null>(null)
   const [isDetailsSidebarOpen, setIsDetailsSidebarOpen] = useState(false)
+  const [isMobileNavOpen, setIsMobileNavOpen] = useState(false)
   const [users, setUsers] = useState<User[]>([])
   const [meta, setMeta] = useState<Meta>({
     totalPages: 0,
@@ -60,26 +83,30 @@ export default function Dashboard() {
     mentors: 0,
   })
   const [type, setType] = useState('')
-  const [isLoading, setIsLoading] = useState(false)
+  const [isLoadingUsers, setIsLoadingUsers] = useState(true)
+  const [isLoadingMetrics, setIsLoadingMetrics] = useState(true)
+  const [isExporting, setIsExporting] = useState(false)
 
-  const fetchUsers = async (page: number, type: string) => {
+  const fetchUsers = async (page: number, userType: string) => {
     try {
-      setIsLoading(true)
-      const response = await getUsers(page, type)
-      setUsers(response.data)
+      setIsLoadingUsers(true)
+      const response = await getUsers(page, userType)
+      setUsers(response.data ?? [])
       setMeta({
-        totalPages: response.totalPages,
-        nextPage: response.nextPage,
-        totalCount: response.totalCount,
+        totalPages: response.totalPages ?? 0,
+        nextPage: response.nextPage ?? 0,
+        totalCount: response.totalCount ?? 0,
       })
     } catch {
+      setUsers([])
     } finally {
-      setIsLoading(false)
+      setIsLoadingUsers(false)
     }
   }
 
   const fetchMetrics = async () => {
     try {
+      setIsLoadingMetrics(true)
       const response = await getMetrics()
       setMetrics({
         totalUsers: response.data.userCount,
@@ -89,7 +116,7 @@ export default function Dashboard() {
       })
     } catch {
     } finally {
-      setIsLoading(false)
+      setIsLoadingMetrics(false)
     }
   }
 
@@ -98,10 +125,23 @@ export default function Dashboard() {
     fetchMetrics()
   }, [currentPage, type])
 
+  useEffect(() => {
+    if (!isDetailsSidebarOpen) return
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsDetailsSidebarOpen(false)
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [isDetailsSidebarOpen])
 
   const handleSelection = (item: string) => {
     setCurrentSection(item)
     setCurrentPage(1)
+    setIsMobileNavOpen(false)
     if (item === 'creators') {
       setType('CREATOR')
     } else if (item === 'students') {
@@ -113,6 +153,17 @@ export default function Dashboard() {
     }
   }
 
+  const handleLogout = () => {
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem(AUTH_TOKEN_KEY)
+    }
+    router.replace('/hub/login')
+  }
+
+  const closeDetails = () => {
+    setIsDetailsSidebarOpen(false)
+  }
+
   const userResponse = (user: User) => {
     if (!user) {
       return {}
@@ -122,11 +173,11 @@ export default function Dashboard() {
     } else if (user.type === 'CREATOR') {
       return user.creator_response
     }
-      return user.mentor_response
+    return user.mentor_response
   }
 
   const formatQuestion = (question: string) => {
-    return question.replace(/_/g, ' ').replace(/\b\w/g, char => char.toUpperCase())
+    return question.replace(/_/g, ' ').replace(/\b\w/g, (char) => char.toUpperCase())
   }
 
   const formatResponse = (response: string | boolean | number | null) => {
@@ -138,21 +189,24 @@ export default function Dashboard() {
       return 'No'
     } else if (response === null) {
       return 'N/A'
+    } else if (typeof response === 'number') {
+      return formatNumber(response)
     }
     return response
   }
 
-  const formatResponseEntries = (selectedUser: User) => {
+  const formatResponseEntries = (user: User) => {
     const blacklist = ['id', 'user_id', 'created_at', 'updated_at']
-    const validKeys = Object.keys(userResponse(selectedUser) || {}).filter((key) => {
+    const validKeys = Object.keys(userResponse(user) || {}).filter((key) => {
       if (blacklist.includes(key)) {
         return false
       }
-        return true
+      return true
     })
 
     const newObj = validKeys.reduce((acc, key) => {
-      acc[key as keyof (MentorResponse | StudentResponse | CreatorResponse)] = userResponse(selectedUser)[key as keyof (MentorResponse | StudentResponse | CreatorResponse | unknown)]
+      acc[key as keyof (MentorResponse | StudentResponse | CreatorResponse)] =
+        userResponse(user)[key as keyof (MentorResponse | StudentResponse | CreatorResponse | unknown)]
       return acc
     }, {} as Record<string, string | boolean | number | null>)
 
@@ -160,11 +214,11 @@ export default function Dashboard() {
     const obj: { [key: string]: string } = {}
 
     for (const key of additionalKeys) {
-      if (selectedUser && selectedUser[key as keyof User]) {
+      if (user && user[key as keyof User]) {
         if (key === 'date_of_birth') {
-          obj[key] = moment(selectedUser[key as keyof User] as string).format('DD MMM YYYY')
+          obj[key] = moment(user[key as keyof User] as string).format('DD MMM YYYY')
         } else {
-          obj[key] = selectedUser[key as keyof User] as string
+          obj[key] = user[key as keyof User] as string
         }
       }
     }
@@ -173,8 +227,7 @@ export default function Dashboard() {
   }
 
   const itemsPerPage = 10
-
-  const totalPages = meta.totalPages
+  const totalPages = meta.totalPages || 1
   const currentData = users
   const dateJoined = (date: string) => moment(date).format('DD/MM/YYYY')
 
@@ -185,47 +238,107 @@ export default function Dashboard() {
 
   const exportCsv = async () => {
     try {
-      setIsLoading(true)
+      setIsExporting(true)
       const response = await exportCsvApi(type)
       downloadCSV(type, response.data)
     } catch {
     } finally {
-      setIsLoading(false)
+      setIsExporting(false)
     }
   }
 
-  // Render user type pill
+  const emptyCopy = () => {
+    if (currentSection === 'users') return 'No users yet.'
+    if (currentSection === 'home') return 'No recent activity yet.'
+    return `No ${currentSection} yet.`
+  }
+
+  const paginationLabel = () => {
+    if (meta.totalCount === 0) {
+      return 'Showing 0 of 0 results'
+    }
+    const from = (currentPage - 1) * itemsPerPage + 1
+    const to = Math.min(currentPage * itemsPerPage, meta.totalCount)
+    return `Showing ${formatNumber(from)} to ${formatNumber(to)} of ${formatNumber(meta.totalCount)} results`
+  }
+
   const renderUserTypePill = (userType: string) => {
     const typeKey = userType.toUpperCase() as keyof typeof USER_TYPE_STYLES
     const styles = USER_TYPE_STYLES[typeKey] || USER_TYPE_STYLES.ADMIN
-    
+
     return (
-      <span className={`px-2 py-1 rounded-full text-xs font-medium border ${styles.bg} ${styles.text} ${styles.border}`}>
+      <span className={`px-2.5 py-1 rounded-full text-xs font-medium border ${styles.bg} ${styles.text} ${styles.border}`}>
         {userType.charAt(0).toUpperCase() + userType.slice(1).toLowerCase()}
       </span>
     )
   }
 
-  // Render metrics card
-  const renderMetricsCard = (title: string, value: number, icon: React.ReactNode, color: string) => (
-    <div className={`bg-white p-4 rounded-lg shadow-sm border border-gray-100 ${color}`}>
+  const renderMetricsCard = (
+    title: string,
+    value: number,
+    icon: React.ReactNode,
+    color: string,
+    sectionId?: string,
+  ) => (
+    <button
+      type="button"
+      onClick={() => sectionId && handleSelection(sectionId)}
+      disabled={!sectionId}
+      className={`bg-white p-5 rounded-xl border border-gray-200/80 text-left transition-shadow hover:shadow-md ${color} ${
+        sectionId ? 'cursor-pointer' : 'cursor-default'
+      }`}
+    >
       <div className="flex items-center justify-between">
         <div>
           <p className="text-sm font-medium text-gray-500">{title}</p>
-          <p className="text-2xl text-black font-semibold mt-1">{value}</p>
+          <p className="text-2xl text-gray-900 font-semibold mt-1 tabular-nums">{formatNumber(value)}</p>
         </div>
-        <div className="p-2 bg-white/80 rounded-full">
+        <div className="p-2.5 bg-white/90 rounded-full border border-white/60">
           {icon}
         </div>
       </div>
+    </button>
+  )
+
+  const renderMetricsSkeleton = () => (
+    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+      {Array.from({ length: 4 }).map((_, index) => (
+        <div key={index} className="bg-white p-5 rounded-xl border border-gray-200/80">
+          <div className="flex items-center justify-between">
+            <div className="space-y-3 w-full">
+              <Skeleton className="h-4 w-24" />
+              <Skeleton className="h-8 w-16" />
+            </div>
+            <Skeleton className="h-10 w-10 rounded-full shrink-0" />
+          </div>
+        </div>
+      ))}
     </div>
   )
 
-  // Render table row with alternating colors
+  const renderTableSkeleton = (rows: number, showActions: boolean) => (
+    <TableBody>
+      {Array.from({ length: rows }).map((_, index) => (
+        <TableRow key={index} className={index % 2 === 0 ? 'bg-gray-50/50' : 'bg-white'}>
+          <TableCell><Skeleton className="h-4 w-32" /></TableCell>
+          <TableCell><Skeleton className="h-4 w-40" /></TableCell>
+          <TableCell><Skeleton className="h-6 w-20 rounded-full" /></TableCell>
+          <TableCell><Skeleton className="h-4 w-24" /></TableCell>
+          {showActions && (
+            <TableCell><Skeleton className="h-8 w-24" /></TableCell>
+          )}
+        </TableRow>
+      ))}
+    </TableBody>
+  )
+
   const renderTableRow = (user: User, index: number, showActions: boolean = true) => (
-    <TableRow 
-      key={user.id} 
-      className={`${index % 2 === 0 ? 'bg-gray-50/50' : 'bg-white'} hover:bg-blue-50/30 transition-colors`}
+    <TableRow
+      key={user.id}
+      onClick={showActions ? () => handleUserClick(user) : undefined}
+      className={`${index % 2 === 0 ? 'bg-gray-50/40' : 'bg-white'} hover:bg-blue-50/40 transition-colors ${
+        showActions ? 'cursor-pointer' : ''
+      }`}
     >
       <TableCell className="font-medium text-gray-900">{user.full_name}</TableCell>
       <TableCell className="text-gray-600">{user.email}</TableCell>
@@ -236,8 +349,11 @@ export default function Dashboard() {
           <Button
             variant="outline"
             size="sm"
-            onClick={() => handleUserClick(user)}
-            className="hover:bg-blue-50 text-black"
+            onClick={(event) => {
+              event.stopPropagation()
+              handleUserClick(user)
+            }}
+            className="hover:bg-blue-50 text-gray-900 w-auto"
           >
             View Details
           </Button>
@@ -246,175 +362,266 @@ export default function Dashboard() {
     </TableRow>
   )
 
-  return (
-    <div className="min-h-screen bg-gray-50">
-      <Navbar />
-      
-      {/* Loading Overlay */}
-      {isLoading && (
-        <div className="fixed inset-0 bg-black/20 backdrop-blur-sm z-50 flex items-center justify-center">
-          <div className="bg-white p-6 rounded-lg shadow-lg flex flex-col items-center">
-            <Loader2 className="h-8 w-8 text-blue-500 animate-spin mb-2" />
-            <p className="text-gray-700 font-medium">Loading data...</p>
-          </div>
-        </div>
-      )}
-      
-      <div className="flex h-[calc(100vh-64px)] pt-16">
-        {/* Left Sidebar Navigation */}
-        <div className="w-64 bg-white border-r border-gray-200 flex-shrink-0">
-          <div className="p-4">
-            <h2 className="text-lg font-semibold text-gray-700 mb-4">Dashboard</h2>
-            <nav className="space-y-1">
-              {NAVIGATION_ITEMS.map((item) => {
-                const Icon = item.icon
-                return (
-                  <button
-                    key={item.id}
-                    onClick={() => handleSelection(item.id)}
-                    className={`w-full flex items-center space-x-3 px-4 py-2 rounded-md text-sm font-medium transition-colors ${
-                      currentSection === item.id
-                        ? 'bg-blue-50 text-blue-700'
-                        : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
-                    }`}
-                  >
-                    <Icon className="h-5 w-5" />
-                    <span>{item.label}</span>
-                  </button>
-                )
-              })}
-            </nav>
-          </div>
-        </div>
+  const filteredUsers = currentData.filter(
+    (user) => currentSection === 'users' || user.type.toLowerCase() === currentSection.slice(0, -1),
+  )
 
-        {/* Main Content */}
-        <div className="flex-1 overflow-auto p-8">
+  const renderSidebarNav = () => (
+    <nav className="space-y-1">
+      {NAVIGATION_ITEMS.map((item) => {
+        const Icon = item.icon
+        const isActive = currentSection === item.id
+        return (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => handleSelection(item.id)}
+            className={`w-full cursor-pointer flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
+              isActive
+                ? 'bg-blue-50 text-blue-700'
+                : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
+            }`}
+          >
+            <Icon className={`h-5 w-5 ${isActive ? 'text-blue-600' : 'text-gray-400'}`} />
+            <span>{item.label}</span>
+          </button>
+        )
+      })}
+    </nav>
+  )
+
+  return (
+    <div className="min-h-screen bg-slate-50">
+      <header className="fixed top-0 inset-x-0 z-40 h-14 bg-white/95 backdrop-blur border-b border-gray-200">
+        <div className="h-full px-4 sm:px-6 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              className="md:hidden inline-flex items-center justify-center rounded-lg p-2 text-gray-600 hover:bg-gray-100 cursor-pointer"
+              onClick={() => setIsMobileNavOpen((open) => !open)}
+              aria-label="Toggle navigation"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <div className="flex items-center gap-2">
+              <span className="text-lg font-bold bg-gradient-to-r from-indigo-600 to-teal-600 text-transparent bg-clip-text">
+                UESS
+              </span>
+              <span className="hidden sm:inline text-sm font-medium text-gray-400">/</span>
+              <span className="hidden sm:inline text-sm font-semibold text-gray-700">Hub</span>
+            </div>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleLogout}
+            className="w-auto flex items-center gap-1.5 text-gray-700 hover:bg-gray-50"
+          >
+            <LogOut className="h-4 w-4" />
+            <span className="hidden sm:inline">Log out</span>
+          </Button>
+        </div>
+      </header>
+
+      <div className="flex h-[calc(100vh-3.5rem)] pt-14">
+        <aside className="hidden md:flex w-60 shrink-0 flex-col bg-white border-r border-gray-200">
+          <div className="p-4">
+            <p className="px-3 mb-3 text-xs font-semibold uppercase tracking-wide text-gray-400">
+              Dashboard
+            </p>
+            {renderSidebarNav()}
+          </div>
+        </aside>
+
+        {isMobileNavOpen && (
+          <div className="md:hidden fixed inset-0 z-30">
+            <button
+              type="button"
+              className="absolute inset-0 bg-black/30"
+              aria-label="Close navigation"
+              onClick={() => setIsMobileNavOpen(false)}
+            />
+            <aside className="absolute left-0 top-14 bottom-0 w-64 bg-white border-r border-gray-200 shadow-xl p-4">
+              <p className="px-3 mb-3 text-xs font-semibold uppercase tracking-wide text-gray-400">
+                Dashboard
+              </p>
+              {renderSidebarNav()}
+            </aside>
+          </div>
+        )}
+
+        <div className="flex-1 overflow-auto p-4 sm:p-6 lg:p-8">
           {currentSection === 'home' ? (
             <div className="space-y-6">
-              <h1 className="text-2xl font-semibold text-gray-900">Dashboard Overview</h1>
-              
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {renderMetricsCard('Total Users', metrics?.totalUsers
-                  , <Users className="h-5 w-5 text-blue-500" />, 'bg-blue-50')}
-                {renderMetricsCard('Students', metrics.students, <GraduationCap className="h-5 w-5 text-purple-500" />, 'bg-purple-50')}
-                {renderMetricsCard('Creators', metrics.creators, <Pencil className="h-5 w-5 text-orange-500" />, 'bg-orange-50')}
-                {renderMetricsCard('Mentors', metrics.mentors, <UserCog className="h-5 w-5 text-indigo-500" />, 'bg-indigo-50')}
+              <div>
+                <h1 className="text-2xl font-semibold text-gray-900 tracking-tight">Dashboard Overview</h1>
+                <p className="mt-1 text-sm text-gray-500">Snapshot of users across the UESS community</p>
               </div>
-              
-              <div className="bg-white rounded-lg shadow p-6">
-                <div className="flex justify-between items-center mb-4">
-                  <h2 className="text-lg font-medium text-gray-900">Recent Activity</h2>
+
+              {isLoadingMetrics ? (
+                renderMetricsSkeleton()
+              ) : (
+                <div className="hub-fade-in grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+                  {renderMetricsCard('Total Users', metrics.totalUsers, <Users className="h-5 w-5 text-blue-500" />, 'bg-blue-50/60', 'users')}
+                  {renderMetricsCard('Students', metrics.students, <GraduationCap className="h-5 w-5 text-purple-500" />, 'bg-purple-50/60', 'students')}
+                  {renderMetricsCard('Creators', metrics.creators, <Pencil className="h-5 w-5 text-orange-500" />, 'bg-orange-50/60', 'creators')}
+                  {renderMetricsCard('Mentors', metrics.mentors, <UserCog className="h-5 w-5 text-indigo-500" />, 'bg-indigo-50/60', 'mentors')}
+                </div>
+              )}
+
+              <div className="bg-white rounded-xl border border-gray-200/80 overflow-hidden">
+                <div className="px-5 py-4 border-b border-gray-100">
+                  <h2 className="text-base font-semibold text-gray-900">Recent Activity</h2>
                 </div>
                 <Table>
                   <TableHeader>
-                    <TableRow className="bg-gray-100">
-                      <TableHead className="text-gray-700 font-semibold">Name</TableHead>
-                      <TableHead className="text-gray-700 font-semibold">Email</TableHead>
-                      <TableHead className="text-gray-700 font-semibold">Type</TableHead>
-                      <TableHead className="text-gray-700 font-semibold">Date Joined</TableHead>
+                    <TableRow className="bg-gray-50/80 hover:bg-gray-50/80">
+                      <TableHead className="text-gray-600 font-semibold">Name</TableHead>
+                      <TableHead className="text-gray-600 font-semibold">Email</TableHead>
+                      <TableHead className="text-gray-600 font-semibold">Type</TableHead>
+                      <TableHead className="text-gray-600 font-semibold">Date Joined</TableHead>
                     </TableRow>
                   </TableHeader>
-                  <TableBody>
-                    {users.slice(0, 5).map((user, index) => renderTableRow(user, index, false))}
-                  </TableBody>
+                  {isLoadingUsers ? (
+                    renderTableSkeleton(5, false)
+                  ) : users.length === 0 ? (
+                    <TableBody>
+                      <TableRow>
+                        <TableCell colSpan={4} className="py-12 text-center text-sm text-gray-500">
+                          {emptyCopy()}
+                        </TableCell>
+                      </TableRow>
+                    </TableBody>
+                  ) : (
+                    <TableBody className="hub-fade-in">
+                      {users.slice(0, 5).map((user, index) => renderTableRow(user, index, false))}
+                    </TableBody>
+                  )}
                 </Table>
               </div>
             </div>
           ) : (
-            <div className="bg-white rounded-lg shadow overflow-hidden">
-              <div className="p-4 border-b border-gray-200 flex justify-between items-center">
-                <h2 className="text-lg font-medium text-gray-900">
-                  {currentSection.charAt(0).toUpperCase() + currentSection.slice(1)}
-                </h2>
+            <div className="bg-white rounded-xl border border-gray-200/80 overflow-hidden">
+              <div className="px-5 py-4 border-b border-gray-100 flex justify-between items-center gap-3">
+                <div>
+                  <h2 className="text-base font-semibold text-gray-900">
+                    {currentSection.charAt(0).toUpperCase() + currentSection.slice(1)}
+                  </h2>
+                  {!isLoadingUsers && (
+                    <p className="text-sm text-gray-500 mt-0.5">{formatNumber(meta.totalCount)} total</p>
+                  )}
+                </div>
                 <Button
+                  type="button"
                   variant="outline"
                   size="sm"
-                    onClick={exportCsv}
-                  className="flex items-center gap-1 hover:bg-blue-50 text-black"
+                  onClick={exportCsv}
+                  disabled={isExporting}
+                  className="w-auto flex items-center gap-1.5 hover:bg-blue-50 text-gray-900"
                 >
-                  <Download className="h-4 w-4" />
-                  Export CSV
+                  <Download className={`h-4 w-4 ${isExporting ? 'animate-pulse' : ''}`} />
+                  {isExporting ? 'Exporting…' : 'Export CSV'}
                 </Button>
               </div>
               <Table>
                 <TableHeader>
-                  <TableRow className="bg-gray-100">
-                    <TableHead className="text-gray-700 font-semibold">Name</TableHead>
-                    <TableHead className="text-gray-700 font-semibold">Email</TableHead>
-                    <TableHead className="text-gray-700 font-semibold">Type</TableHead>
-                    <TableHead className="text-gray-700 font-semibold">Date Joined</TableHead>
-                    <TableHead className="text-gray-700 font-semibold">Actions</TableHead>
+                  <TableRow className="bg-gray-50/80 hover:bg-gray-50/80">
+                    <TableHead className="text-gray-600 font-semibold">Name</TableHead>
+                    <TableHead className="text-gray-600 font-semibold">Email</TableHead>
+                    <TableHead className="text-gray-600 font-semibold">Type</TableHead>
+                    <TableHead className="text-gray-600 font-semibold">Date Joined</TableHead>
+                    <TableHead className="text-gray-600 font-semibold">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
-                <TableBody>
-                  {currentData
-                    .filter(user => currentSection === 'users' || user.type.toLowerCase() === currentSection.slice(0, -1))
-                    .map((user, index) => renderTableRow(user, index))}
-                </TableBody>
+                {isLoadingUsers ? (
+                  renderTableSkeleton(8, true)
+                ) : filteredUsers.length === 0 ? (
+                  <TableBody>
+                    <TableRow>
+                      <TableCell colSpan={5} className="py-12 text-center text-sm text-gray-500">
+                        {emptyCopy()}
+                      </TableCell>
+                    </TableRow>
+                  </TableBody>
+                ) : (
+                  <TableBody className="hub-fade-in">
+                    {filteredUsers.map((user, index) => renderTableRow(user, index))}
+                  </TableBody>
+                )}
               </Table>
 
-              <div className="flex items-center justify-between px-4 py-3 border-t bg-gray-50">
-                <div className="text-sm text-gray-700">
-                  Showing {(currentPage - 1) * itemsPerPage + 1} to{' '}
-                  {Math.min(currentPage * itemsPerPage, meta.totalCount)} of{' '}
-                  {meta.totalCount} results
-                </div>
-                <div className="flex space-x-2">
+              <div className="flex items-center justify-between px-5 py-3 border-t border-gray-100 bg-gray-50/50">
+                <div className="text-sm text-gray-600">{paginationLabel()}</div>
+                <div className="flex gap-2">
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
-                    disabled={currentPage === 1}
-                    className="hover:bg-blue-50"
+                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    disabled={currentPage === 1 || isLoadingUsers || meta.totalCount === 0}
+                    className="w-auto hover:bg-blue-50"
                   >
-                    <ChevronLeft className="h-4 w-4 text-black" />
+                    <ChevronLeft className="h-4 w-4 text-gray-800" />
                   </Button>
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
-                    disabled={currentPage === totalPages}
-                    className="hover:bg-blue-50"
+                    onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                    disabled={currentPage >= totalPages || isLoadingUsers || meta.totalCount === 0}
+                    className="w-auto hover:bg-blue-50"
                   >
-                    <ChevronRight className="h-4 w-4 text-black" />
+                    <ChevronRight className="h-4 w-4 text-gray-800" />
                   </Button>
                 </div>
               </div>
             </div>
           )}
         </div>
-
-        {/* Right Details Sidebar */}
-        <div className={`fixed inset-y-0 right-0 w-96 bg-white shadow-xl transform transition-transform duration-300 ease-in-out ${
-          isDetailsSidebarOpen ? 'translate-x-0' : 'translate-x-full'
-        }`}>
-          <div className="h-full overflow-y-auto">
-            <div className="p-6 mt-16">
-              <div className="flex items-center justify-between mb-6">
-                <h2 className="text-xl font-semibold text-black">User Details</h2>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setIsDetailsSidebarOpen(false)}
-                >
-                  <X className="h-5 w-5 text-black" />
-                </Button>
-              </div>
-
-              {selectedUser && (
-                <div className="space-y-4">
-                  {Object.entries(formatResponseEntries(selectedUser)).map(([key, value]) => (
-                    <div key={key}>
-                      <label className="text-sm font-medium text-gray-500">{formatQuestion(key)}</label>
-                      <p className="mt-1 font-medium text-gray-900">{formatResponse(value)}</p>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
       </div>
+
+      {isDetailsSidebarOpen && (
+        <button
+          type="button"
+          className="fixed inset-0 z-40 bg-black/25 backdrop-blur-[1px]"
+          aria-label="Close user details"
+          onClick={closeDetails}
+        />
+      )}
+
+      <aside
+        className={`fixed inset-y-0 right-0 z-50 w-full max-w-md bg-white border-l border-gray-200 shadow-2xl transform transition-transform duration-300 ease-in-out ${
+          isDetailsSidebarOpen ? 'translate-x-0' : 'translate-x-full'
+        }`}
+        aria-hidden={!isDetailsSidebarOpen}
+      >
+        <div className="h-full overflow-y-auto">
+          <div className="sticky top-0 z-10 flex items-center justify-between gap-3 px-6 py-4 bg-white border-b border-gray-100">
+            <h2 className="text-lg font-semibold text-gray-900">User Details</h2>
+            <Button variant="ghost" size="sm" onClick={closeDetails} className="w-auto">
+              <X className="h-5 w-5 text-gray-700" />
+            </Button>
+          </div>
+
+          {selectedUser && (
+            <div className="hub-fade-in p-6 space-y-0">
+              <div className="mb-5">
+                <p className="text-lg font-semibold text-gray-900">{selectedUser.full_name}</p>
+                <p className="text-sm text-gray-500 mt-0.5">{selectedUser.email}</p>
+                <div className="mt-3">{renderUserTypePill(selectedUser.type)}</div>
+              </div>
+              <div className="divide-y divide-gray-100 border-t border-gray-100">
+                {Object.entries(formatResponseEntries(selectedUser)).map(([key, value]) => (
+                  <div key={key} className="py-3.5">
+                    <p className="text-xs font-medium uppercase tracking-wide text-gray-400">
+                      {formatQuestion(key)}
+                    </p>
+                    <p className="mt-1 text-sm font-medium text-gray-900">{formatResponse(value)}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </aside>
     </div>
   )
 }

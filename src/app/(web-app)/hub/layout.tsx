@@ -23,5 +23,9 @@ export default function HubLayout({
     }
   }, [isLoginPage, router])
 
-  return <>{children}</>
+  return (
+    <div className="hub-root antialiased text-gray-900">
+      {children}
+    </div>
+  )
 }

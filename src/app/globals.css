@@ -24,3 +24,27 @@ body {
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
 }
+
+@keyframes hub-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.hub-fade-in {
+  animation: hub-fade-in 0.35s ease-out both;
+}
+
+/* Keep Geist consistent across hub text, including form controls */
+.hub-root,
+.hub-root button,
+.hub-root input,
+.hub-root select,
+.hub-root textarea {
+  font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+}
