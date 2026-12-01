@@ -18,10 +18,27 @@ import {
   LogOut,
   Menu,
 } from 'lucide-react'
-import { exportCsvApi, getMetrics, getUsers } from '@/utils'
+import { exportCsvApi, getMetrics, getUserFilters, getUsers } from '@/utils'
 import moment from 'moment'
-import { User, Metrics, Meta, MentorResponse, StudentResponse, CreatorResponse } from './types'
+import {
+  User,
+  Metrics,
+  Meta,
+  MentorResponse,
+  StudentResponse,
+  CreatorResponse,
+  UserFilterOptions,
+  UserListFilters,
+} from './types'
 import { downloadCSV } from './utils'
+import { MultiSelect } from './MultiSelect'
+import { MentorMatchesPanel } from './MentorMatchesPanel'
+
+const EMPTY_FILTERS: UserListFilters = {
+  school: [],
+  career_path: [],
+  course: [],
+}
 
 const AUTH_TOKEN_KEY = 'admin_token'
 
@@ -83,14 +100,32 @@ export default function Dashboard() {
     mentors: 0,
   })
   const [type, setType] = useState('')
+  const [filters, setFilters] = useState<UserListFilters>(EMPTY_FILTERS)
+  const [filterOptions, setFilterOptions] = useState<UserFilterOptions>({
+    schools: [],
+    career_paths: [],
+    courses: [],
+  })
   const [isLoadingUsers, setIsLoadingUsers] = useState(true)
   const [isLoadingMetrics, setIsLoadingMetrics] = useState(true)
+  const [isLoadingFilters, setIsLoadingFilters] = useState(false)
   const [isExporting, setIsExporting] = useState(false)
 
-  const fetchUsers = async (page: number, userType: string) => {
+  const showListFilters = type === '' || type === 'STUDENT' || type === 'MENTOR'
+  const filterOptionsType = type === 'MENTOR' ? 'MENTOR' : 'STUDENT'
+  const hasActiveFilters =
+    filters.school.length > 0 || filters.career_path.length > 0 || filters.course.length > 0
+
+  const fetchUsers = async (page: number, userType: string, activeFilters: UserListFilters) => {
     try {
       setIsLoadingUsers(true)
-      const response = await getUsers(page, userType)
+      const response = await getUsers({
+        page,
+        type: userType || undefined,
+        school: activeFilters.school,
+        career_path: activeFilters.career_path,
+        course: userType === 'MENTOR' ? undefined : activeFilters.course,
+      })
       setUsers(response.data ?? [])
       setMeta({
         totalPages: response.totalPages ?? 0,
@@ -99,6 +134,7 @@ export default function Dashboard() {
       })
     } catch {
       setUsers([])
+      setMeta({ totalPages: 0, nextPage: 0, totalCount: 0 })
     } finally {
       setIsLoadingUsers(false)
     }
@@ -121,9 +157,47 @@ export default function Dashboard() {
   }
 
   useEffect(() => {
-    fetchUsers(currentPage, type)
+    fetchUsers(currentPage, type, filters)
+  }, [currentPage, type, filters])
+
+  useEffect(() => {
     fetchMetrics()
-  }, [currentPage, type])
+  }, [])
+
+  useEffect(() => {
+    if (!showListFilters) {
+      setFilterOptions({ schools: [], career_paths: [], courses: [] })
+      return
+    }
+
+    let cancelled = false
+    const loadFilters = async () => {
+      try {
+        setIsLoadingFilters(true)
+        const response = await getUserFilters(filterOptionsType)
+        if (!cancelled) {
+          setFilterOptions({
+            schools: response.data?.schools ?? [],
+            career_paths: response.data?.career_paths ?? [],
+            courses: response.data?.courses ?? [],
+          })
+        }
+      } catch {
+        if (!cancelled) {
+          setFilterOptions({ schools: [], career_paths: [], courses: [] })
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoadingFilters(false)
+        }
+      }
+    }
+
+    loadFilters()
+    return () => {
+      cancelled = true
+    }
+  }, [showListFilters, filterOptionsType])
 
   useEffect(() => {
     if (!isDetailsSidebarOpen) return
@@ -141,6 +215,7 @@ export default function Dashboard() {
   const handleSelection = (item: string) => {
     setCurrentSection(item)
     setCurrentPage(1)
+    setFilters(EMPTY_FILTERS)
     setIsMobileNavOpen(false)
     if (item === 'creators') {
       setType('CREATOR')
@@ -151,6 +226,16 @@ export default function Dashboard() {
     } else {
       setType('')
     }
+  }
+
+  const updateFilter = (key: keyof UserListFilters, values: string[]) => {
+    setCurrentPage(1)
+    setFilters((prev) => ({ ...prev, [key]: values }))
+  }
+
+  const clearFilters = () => {
+    setCurrentPage(1)
+    setFilters(EMPTY_FILTERS)
   }
 
   const handleLogout = () => {
@@ -197,16 +282,11 @@ export default function Dashboard() {
 
   const formatResponseEntries = (user: User) => {
     const blacklist = ['id', 'user_id', 'created_at', 'updated_at']
-    const validKeys = Object.keys(userResponse(user) || {}).filter((key) => {
-      if (blacklist.includes(key)) {
-        return false
-      }
-      return true
-    })
+    const response = (userResponse(user) || {}) as Record<string, string | boolean | number | null>
+    const validKeys = Object.keys(response).filter((key) => !blacklist.includes(key))
 
     const newObj = validKeys.reduce((acc, key) => {
-      acc[key as keyof (MentorResponse | StudentResponse | CreatorResponse)] =
-        userResponse(user)[key as keyof (MentorResponse | StudentResponse | CreatorResponse | unknown)]
+      acc[key] = response[key]
       return acc
     }, {} as Record<string, string | boolean | number | null>)
 
@@ -239,7 +319,12 @@ export default function Dashboard() {
   const exportCsv = async () => {
     try {
       setIsExporting(true)
-      const response = await exportCsvApi(type)
+      const response = await exportCsvApi({
+        type: type || undefined,
+        school: filters.school,
+        career_path: filters.career_path,
+        course: type === 'MENTOR' ? undefined : filters.course,
+      })
       downloadCSV(type, response.data)
     } catch {
     } finally {
@@ -248,6 +333,7 @@ export default function Dashboard() {
   }
 
   const emptyCopy = () => {
+    if (hasActiveFilters) return 'No users match these filters.'
     if (currentSection === 'users') return 'No users yet.'
     if (currentSection === 'home') return 'No recent activity yet.'
     return `No ${currentSection} yet.`
@@ -346,17 +432,34 @@ export default function Dashboard() {
       <TableCell className="text-gray-600">{dateJoined(user.created_at)}</TableCell>
       {showActions && (
         <TableCell>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={(event) => {
-              event.stopPropagation()
-              handleUserClick(user)
-            }}
-            className="hover:bg-blue-50 text-gray-900 w-auto"
-          >
-            View Details
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={(event) => {
+                event.stopPropagation()
+                handleUserClick(user)
+              }}
+              className="hover:bg-blue-50 text-gray-900 w-auto"
+            >
+              View Details
+            </Button>
+            {user.type.toUpperCase() === 'MENTOR' && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  handleUserClick(user)
+                }}
+                className="hover:bg-indigo-50 text-indigo-700 border-indigo-200 w-auto"
+              >
+                View Matches
+              </Button>
+            )}
+          </div>
         </TableCell>
       )}
     </TableRow>
@@ -523,6 +626,53 @@ export default function Dashboard() {
                   {isExporting ? 'Exporting…' : 'Export CSV'}
                 </Button>
               </div>
+
+              {showListFilters && (
+                <div className="px-5 py-4 border-b border-gray-100 bg-slate-50/70">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+                    <div className={`grid flex-1 gap-3 ${type === 'MENTOR' ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`}>
+                      <MultiSelect
+                        label="School"
+                        options={filterOptions.schools}
+                        value={filters.school}
+                        onChange={(values) => updateFilter('school', values)}
+                        disabled={isLoadingFilters}
+                        placeholder={isLoadingFilters ? 'Loading…' : 'Any school'}
+                      />
+                      <MultiSelect
+                        label="Career path"
+                        options={filterOptions.career_paths}
+                        value={filters.career_path}
+                        onChange={(values) => updateFilter('career_path', values)}
+                        disabled={isLoadingFilters}
+                        placeholder={isLoadingFilters ? 'Loading…' : 'Any career path'}
+                      />
+                      {type !== 'MENTOR' && (
+                        <MultiSelect
+                          label="Course"
+                          options={filterOptions.courses}
+                          value={filters.course}
+                          onChange={(values) => updateFilter('course', values)}
+                          disabled={isLoadingFilters}
+                          placeholder={isLoadingFilters ? 'Loading…' : 'Any course'}
+                        />
+                      )}
+                    </div>
+                    {hasActiveFilters && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={clearFilters}
+                        className="h-10 w-auto shrink-0 text-gray-600"
+                      >
+                        Clear all
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               <Table>
                 <TableHeader>
                   <TableRow className="bg-gray-50/80 hover:bg-gray-50/80">
@@ -588,7 +738,7 @@ export default function Dashboard() {
       )}
 
       <aside
-        className={`fixed inset-y-0 right-0 z-50 w-full max-w-md bg-white border-l border-gray-200 shadow-2xl transform transition-transform duration-300 ease-in-out ${
+        className={`fixed inset-y-0 right-0 z-50 w-full max-w-lg bg-white border-l border-gray-200 shadow-2xl transform transition-transform duration-300 ease-in-out ${
           isDetailsSidebarOpen ? 'translate-x-0' : 'translate-x-full'
         }`}
         aria-hidden={!isDetailsSidebarOpen}
@@ -596,7 +746,7 @@ export default function Dashboard() {
         <div className="h-full overflow-y-auto">
           <div className="sticky top-0 z-10 flex items-center justify-between gap-3 px-6 py-4 bg-white border-b border-gray-100">
             <h2 className="text-lg font-semibold text-gray-900">User Details</h2>
-            <Button variant="ghost" size="sm" onClick={closeDetails} className="w-auto">
+            <Button type="button" variant="ghost" size="sm" onClick={closeDetails} className="w-auto">
               <X className="h-5 w-5 text-gray-700" />
             </Button>
           </div>
@@ -618,6 +768,10 @@ export default function Dashboard() {
                   </div>
                 ))}
               </div>
+
+              {selectedUser.type.toUpperCase() === 'MENTOR' && (
+                <MentorMatchesPanel mentorId={selectedUser.id} />
+              )}
             </div>
           )}
         </div>
